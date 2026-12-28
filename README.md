@@ -2,6 +2,12 @@
 
 An installer for the [Sleex](https://github.com/AxOS-project/Sleex) desktop that works on any x86_64 Linux distro. It has a window and a terminal interface, both written in [Blood](https://github.com/anomalyco/blood).
 
+This is just few command AI Generated piece of software to test Blood language for fun
+please don't aspect any bug fix or update
+
+This is also not an official installer from AxOS,Sleex developer
+Use it at your own risk
+
 ```bash
 ./install.sh
 ```

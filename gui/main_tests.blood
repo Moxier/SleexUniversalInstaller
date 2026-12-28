@@ -1,0 +1,110 @@
+namespace sleexgui
+
+priv fn sample() -> Show {
+    let s = settings.parse_options("[Look]\nMODE|dark|dark light|Theme|Pick one.\nBLUR|yes|yes no|Blur|\nACCENT|||Accent colour|Hex.\n[Apps]\nTERMINAL|foot|foot kitty|Terminal|\n")
+    s.distro = "Testux"
+    Show { set: move s, still: true }
+}
+
+priv fn send(mut s: Show, move msg: Msg) -> bool { !on(mut s, move msg, ui.Cmds.new<Msg>()).is_empty() }
+
+/// Runs the clock until `s` has moved on by `seconds`.
+priv fn wait(mut s: Show, seconds: f32) {
+    s.born -= (seconds * 1.0e9).to_u64()
+    s.due = if s.due > 0 { 1 } else { 0 }
+    if s.going > 0 { s.going -= (seconds * 1.0e9).to_u64() }
+}
+
+test "a list opens, picks and closes" {
+    let s = sample()
+    assert !send(mut s, .List { row: 0 }) && s.set.editing
+    send(mut s, .Pick { opt: 0, choice: 1 })
+    assert s.set.opts[0].value == "light" && !s.set.editing
+    send(mut s, .Flip { opt: 1 })
+    assert s.set.opts[1].value == "no"
+}
+
+test "a typed value can never close the quote around it" {
+    let s = sample()
+    send(mut s, .Typed { opt: 2, text: "#a'b\" `é;$(f)" })
+    assert s.set.opts[2].value == "#abf"
+}
+
+test "only the Install button installs" {
+    let s = sample()
+    assert send(mut s, .Leave) && !s.set.install
+    assert send(mut s, .Install) && s.set.install
+}
+
+test "the finale ends by itself and nothing changes during it" {
+    let s = sample()
+    s.still = false
+    send(mut s, .Tick)
+    assert !s.ready() && !send(mut s, .Install) && s.set.install
+    send(mut s, .Flip { opt: 1 })
+    assert s.set.opts[1].value == "yes"
+    let cmds = on(mut s, .Tick, ui.Cmds.new<Msg>())
+    assert cmds.pop() is .Some(.After { .. })
+    wait(mut s, FINALE)
+    let last = on(mut s, .Tick, ui.Cmds.new<Msg>())
+    assert last.pop() is .Some(.Quit)
+}
+
+test "the settings wait for the intro, and a click skips it" {
+    let s = sample()
+    s.still = false
+    send(mut s, .Tick)
+    let w = ui.Scene.open<Msg>(64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let tab = ui.key("root").child("ui").child("side").child("tabs").child("list").child("tab2")
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.slab.shown.find(tab) is .None
+    send(mut s, .Skip)
+    assert s.ready()
+}
+
+test "a machine too slow for the animation gets a still window" {
+    let s = sample()
+    s.still = false
+    send(mut s, .Tick)
+    s.pace = 9.0
+    s.frames = 20
+    assert !send(mut s, .Tick) && s.still
+    // Turned on again by hand, it stays on.
+    assert send(mut s, .Calm) && !s.still && s.ready()
+    s.pace = 9.0
+    s.frames = 20
+    assert send(mut s, .Tick) && !s.still
+}
+
+test "ribbons come home exactly and own one run of points each" {
+    let (x, y, z) = Piece.new(1, 0.0).at(0.3, -0.4, 0.05)
+    assert std.f32.abs(x - 0.3) < 0.0001 && std.f32.abs(y + 0.4) < 0.0001 && std.f32.abs(z - 0.05) < 0.0001
+    for k in 0..4u64 {
+        let last = if k == 3 { VX.len() } else { TRI[TRI_AT[k + 1]] }
+        for i in TRI_AT[k]..TRI_AT[k + 1] { assert TRI[i] >= TRI[TRI_AT[k]] && TRI[i] < last }
+    }
+}
+
+test "the racing light stays on the edge" {
+    for i in 0..400u64 {
+        let p = rim(100.0, 50.0, 14.0, i.to_f32())
+        let (a, b) = (rim(100.0, 50.0, 14.0, i.to_f32() + 1.0), ui.canvas.Pt.dist(p, rim(100.0, 50.0, 14.0, i.to_f32() + 1.0)))
+        assert p.x > -0.01 && p.x < 100.01 && p.y > -0.01 && p.y < 50.01 && b > 0.9 && b < 1.01 && a.x > -0.01
+    }
+}
+
+test "clicking through the window changes settings" {
+    let s = sample()
+    let w = ui.Scene.open<Msg>(64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let main = ui.key("root").child("ui").child("main")
+    w.input_with(mut s, .Activate { id: main.child("page0").child("card").index(1).child("switch").child("action") }, draw, on)
+    assert s.set.opts[1].value == "no"
+    w.input_with(mut s, .Activate { id: ui.key("root").child("ui").child("side").child("tabs").child("list").child("tab2") }, draw, on)
+    assert s.set.reviewing()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: main.child("go").child("install") }, draw, on)
+    assert s.set.install
+}

@@ -1,0 +1,13 @@
+/// The installer's settings in a terminal. It edits one file and installs nothing itself.
+Package {
+    name: "sleextui"
+    version: "0.1.0"
+    entry: "sleextui.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "settings", source: .Path { path: "../settings" } }
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

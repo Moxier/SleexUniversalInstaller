@@ -1,0 +1,72 @@
+namespace sleextui
+
+priv fn sample() -> settings.State {
+    let s = settings.parse_options("# note\n[Look]\nMODE|dark|dark light|Theme|Pick one.\nBLUR|yes|yes no|Blur|\nACCENT|||Accent colour|Hex.\n[Apps]\nTERMINAL|foot|foot kitty|Terminal|\n")
+    s.distro = "Testux"
+    move s
+}
+
+priv fn press(mut s: settings.State, code: u32) -> tui.Action { on_key(mut s, code, 0) }
+
+priv fn screen(s: settings.State, cols: u16, rows: u16) -> str {
+    let app = tui.TestApp.new<Msg>(cols, rows)
+    app.draw { mut v => draw(s, mut v) }
+    app.text()
+}
+
+test "a typed value can never close the quote around it" {
+    let s = sample()
+    s.row = 2
+    press(mut s, terminal.KEY_ENTER)
+    assert s.editing
+    for c in "#a'b\" `;f".chars() { press(mut s, c) }
+    press(mut s, terminal.KEY_BACKSPACE)
+    press(mut s, terminal.KEY_ENTER)
+    assert !s.editing && s.opts[2].value == "#ab"
+}
+
+test "arrows change a choice both ways and wrap" {
+    let s = sample()
+    press(mut s, terminal.KEY_RIGHT)
+    assert s.opts[0].value == "light"
+    press(mut s, terminal.KEY_RIGHT)
+    assert s.opts[0].value == "dark"
+    press(mut s, terminal.KEY_LEFT)
+    assert s.opts[0].value == "light"
+    press(mut s, terminal.KEY_DOWN)
+    press(mut s, ' ')
+    assert s.opts[1].value == "no"
+}
+
+test "only Enter on the last page installs" {
+    let s = sample()
+    press(mut s, terminal.KEY_ENTER)
+    press(mut s, terminal.KEY_TAB)
+    press(mut s, terminal.KEY_ENTER)
+    assert !s.install
+    press(mut s, terminal.KEY_TAB)
+    assert s.reviewing()
+    assert press(mut s, terminal.KEY_ENTER) is .Quit
+    assert s.install
+    let left = sample()
+    assert press(mut left, 'q') is .Quit
+    assert !left.install
+}
+
+test "the screen shows settings, help and what changed" {
+    let s = sample()
+    let first = screen(s, 80, 24)
+    assert first.contains("Theme") && first.contains("< dark >") && first.contains("[x]") && first.contains("Pick one.")
+    press(mut s, terminal.KEY_RIGHT)
+    s.open(2)
+    let last = screen(s, 80, 24)
+    assert last.contains("Ready to install Sleex on Testux") && last.contains("light") && !last.contains("Blur")
+}
+
+test "the selected row stays visible on a short terminal" {
+    let text = "[P]\n"
+    for i in 0..30u64 { text.push("K|yes|yes no|Setting ${i}|\n") }
+    let s = settings.parse_options(text)
+    s.row = 29
+    assert screen(s, 80, 16).contains("> Setting 29")
+}

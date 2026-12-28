@@ -1,0 +1,7 @@
+#!/bin/sh
+# Admin password prompts: the host's polkit only trusts the host's own helper, so run that one.
+# Hosts with polkit 127 or newer offer a socket instead and never get here.
+for dir in /usr/lib/polkit-1 /usr/libexec/polkit-1 /usr/libexec /usr/lib/policykit-1; do
+    [ ! -e "/run/host$dir/polkit-agent-helper-1" ] || exec host-pipe "$dir/polkit-agent-helper-1" "$@"
+done
+exit 1

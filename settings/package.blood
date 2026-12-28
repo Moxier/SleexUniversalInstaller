@@ -1,0 +1,6 @@
+/// What the terminal and window interfaces share: the options file, the saved choices, the exit status.
+Package {
+    name: "settings"
+    version: "0.1.0"
+    caps: []
+}

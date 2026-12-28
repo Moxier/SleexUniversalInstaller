@@ -1,0 +1,160 @@
+/// `sleex-tui CONF OPTIONS`: the settings in a terminal.
+namespace sleextui
+
+@derive(Copy)
+pub enum Msg { Page { at: u64 }, Row { at: u64 }, Install }
+
+// ── keys ────────────────────────────────────────────────────────────────────
+
+/// Moves the selected option `step` choices on, wrapping around; opens a typed one for editing.
+priv fn turn(mut s: settings.State, forward: bool) {
+    let rows = s.rows()
+    if s.row >= rows.len() { return }
+    let at = rows[s.row]
+    let n = s.opts[at].choices.len()
+    if n == 0 { s.editing = true; return }
+    let now = for i in 0..n { if s.opts[at].choices[i] == s.opts[at].value { break i } } else { 0 }
+    s.opts[at].value = s.opts[at].choices[if forward { (now + 1) % n } else { (now + n - 1) % n }].clone()
+}
+
+priv fn type_key(mut s: settings.State, code: u32) {
+    let rows = s.rows()
+    let at = rows[s.row]
+    if code == terminal.KEY_ENTER || code == terminal.KEY_ESCAPE || code == terminal.KEY_TAB { s.editing = false }
+    else if code == terminal.KEY_BACKSPACE {
+        let n = s.opts[at].value.len()
+        if n > 0 { s.opts[at].value = s.opts[at].value[0..n - 1].clone() }
+    } else if code < 128 && settings.typeable(code.to_u8()) && s.opts[at].value.len() < 40 {
+        s.opts[at].value.push_char(std.text.Char(code))
+    }
+}
+
+pub fn on_key(mut s: settings.State, code: u32, mods: u8) -> tui.Action {
+    if mods & terminal.MOD_CTRL != 0 { return .None }
+    if s.editing { type_key(mut s, code); return .Redraw }
+    let tabs = s.pages.len() + 1
+    let rows = s.rows().len()
+    if code == 'q' || code == terminal.KEY_ESCAPE { return .Quit }
+    if code == terminal.KEY_TAB {
+        s.open(if mods & terminal.MOD_SHIFT != 0 { (s.page + tabs - 1) % tabs } else { (s.page + 1) % tabs })
+    } else if code == terminal.KEY_DOWN || code == 'j' { if s.row + 1 < rows { s.row += 1 } }
+    else if code == terminal.KEY_UP || code == 'k' { if s.row > 0 { s.row -= 1 } }
+    else if code == terminal.KEY_ENTER && s.reviewing() { s.install = true; return .Quit }
+    else if code == terminal.KEY_RIGHT || code == ' ' || code == terminal.KEY_ENTER || code == 'l' { turn(mut s, true) }
+    else if code == terminal.KEY_LEFT || code == 'h' { turn(mut s, false) }
+    .Redraw
+}
+
+pub fn on_msg(mut s: settings.State, msg: Msg) -> tui.Action {
+    match msg {
+        .Page(at) => s.open(at)
+        .Row(at) => {
+            s.editing = false
+            if s.row == at { turn(mut s, true) } else { s.row = at }
+        }
+        .Install => { s.install = true; return .Quit }
+    }
+    .Redraw
+}
+
+// ── drawing ─────────────────────────────────────────────────────────────────
+
+priv fn shown(o: settings.Opt, editing: bool) -> str {
+    if editing { return "${o.value}_" }
+    if o.choices.is_empty() { return if o.value.is_empty() { "(not set)" } else { o.value.clone() } }
+    if o.choices.contains("yes") { return if o.value == "yes" { "[x]" } else { "[ ]" } }
+    if o.choices.len() == 1 { o.value.clone() } else { "< ${o.value} >" }
+}
+
+priv fn draw_page(s: settings.State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let rows = s.rows()
+    // Keep the selected row in view on short terminals.
+    let room: u64 = if v.height() > 11 { v.height().to_u64() - 11 } else { 1 }
+    let top: u64 = if s.row >= room { s.row + 1 - room } else { 0 }
+    v.col(width: .Fill, height: .Fill, clip: true) { v =>
+        for r in top..rows.len() {
+            let o = s.opts[rows[r]].clone()
+            let on = r == s.row
+            v.row_keyed(o.key, width: .Fill, height: .fixed(1), background: if on { th.selected } else { th.base }) { v =>
+                v.text(if on { " > " } else { "   " }, foreground: th.accent.foreground, bold: true)
+                v.text(o.label, width: .fixed(34), foreground: th.text.foreground, bold: on)
+                v.text(shown(o, on && s.editing), width: .Fill, bold: on, foreground: if o.value == o.standard { th.quiet.foreground } else { th.accent.foreground })
+            }
+            v.on_click(.Row(r))
+        }
+    }
+    if s.row < rows.len() { v.text(s.opts[rows[s.row]].help, width: .Fill, height: .fixed(2), wrap: true, foreground: th.quiet.foreground) }
+}
+
+priv fn draw_review(s: settings.State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let changed = [i for i in 0..s.opts.len() if s.opts[i].value != s.opts[i].standard]
+    v.col(width: .Fill, height: .Fill, clip: true) { v =>
+        v.text("Ready to install Sleex on ${s.distro}", foreground: th.text.foreground, bold: true)
+        v.text("Your current settings are backed up first. The download is a few GB.", width: .Fill, wrap: true, foreground: th.quiet.foreground)
+        v.spacer(.Fill, .fixed(1))
+        v.text(if changed.is_empty() { "Everything is at its default." } else { "Changed from the defaults:" }, foreground: th.quiet.foreground)
+        for i in changed {
+            let o = s.opts[i].clone()
+            v.row(width: .Fill, height: .fixed(1)) { v =>
+                v.text("  ${o.label}", width: .fixed(34), foreground: th.text.foreground)
+                v.text(if o.value.is_empty() { "(not set)" } else { o.value.clone() }, width: .Fill, foreground: th.accent.foreground)
+            }
+        }
+    }
+    v.row_keyed("go", height: .fixed(1), background: th.selected, padding: .x(2)) { v =>
+        v.text("Install", foreground: th.accent.foreground, bold: true)
+    }
+    v.on_click(.Install)
+}
+
+pub fn draw(s: settings.State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    v.col(width: .Fill, height: .Fill, background: th.base, padding: .xy(2, 1), gap: 1) { v =>
+        v.row(width: .Fill, height: .fixed(1)) { v =>
+            v.text("Sleex installer", foreground: th.accent.foreground, bold: true)
+            v.spacer(.Fill, .fixed(1))
+            v.text(s.distro, foreground: th.quiet.foreground)
+        }
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            for i in 0..s.pages.len() + 1 {
+                let name = if i < s.pages.len() { s.pages[i].clone() } else { "Install" }
+                let on = i == s.page
+                v.row_keyed("tab${i}", height: .fixed(1), padding: .x(1), background: if on { th.selected } else { th.base }) { v =>
+                    v.text(name, bold: on, foreground: if on { th.accent.foreground } else { th.quiet.foreground })
+                }
+                v.on_click(.Page(i))
+            }
+        }
+        if s.reviewing() { draw_review(s, mut v) } else { draw_page(s, mut v) }
+        let hint = if s.editing { "type a value   Enter done" }
+            else if s.reviewing() { "Enter install   Tab back to the settings   q quit without installing" }
+            else { "Up/Down move   Left/Right change   Tab next page   q quit" }
+        v.text(hint, foreground: th.quiet.foreground)
+    }
+}
+
+// ── running ─────────────────────────────────────────────────────────────────
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+        let .Some(state) = settings.State.start() else { return 2 }
+        let config = tui.RunConfig { title: "Sleex installer" }
+        let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let inbox = std.sync.Channel.new<Msg>(16)
+        defer std.sync.Channel.release(inbox)
+        let status = tui.run(
+            mut rt, mut state, config, wake, inbox,
+            { mut s, mut v => draw(s, mut v) },
+            { mut s, move msg => on_msg(mut s, msg) },
+            { mut s, ev, _ =>
+                if ev is terminal.Event.Key { code, mods, kind, .. } && kind != terminal.KEY_RELEASE { on_key(mut s, code, mods) } else { .None }
+            },
+        )
+        if status != 0 { std.sys.Stdio.eprintln("sleex-tui needs an interactive terminal"); return 2 }
+        state.finish()
+    }
+}

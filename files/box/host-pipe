@@ -1,0 +1,7 @@
+#!/bin/sh
+# host-pipe COMMAND...: runs a host command on this script's own stdin and stdout, returns its exit code.
+if [ -d /run/host/run/systemd/system ]; then
+    # systemd-run looks for the program in the box first; a shell exists on both sides.
+    exec systemd-run --user --quiet --collect --pipe --wait -- /bin/sh -c 'exec "$@"' sh "$@"
+fi
+exec distrobox-host-exec "$@"

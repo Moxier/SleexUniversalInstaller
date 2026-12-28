@@ -1,0 +1,3 @@
+#!/bin/sh
+# Sleex uses pkexec to change its own files. Those all live in the box, where sudo needs no password.
+exec sudo "$@"

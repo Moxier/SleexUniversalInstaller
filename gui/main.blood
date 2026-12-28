@@ -1,0 +1,450 @@
+/// `sleex-gui CONF OPTIONS`: the settings in a window, with the Sleex logo alive around them.
+/// Springs drive everything you can interrupt; the clock drives everything that never stops.
+namespace sleexgui
+
+pub enum Msg {
+    Page { at: u64 }, Flip { opt: u64 }, List { row: u64 }, Pick { opt: u64, choice: u64 }, Typed { opt: u64, text: str }, Install, Leave
+    Tick, Look { x: f32, y: f32 }, Tap { x: f32, y: f32 }, Burst, Skip, Calm
+}
+
+/// The settings, and when each thing on screen last happened. Times are clock readings; 0 is never.
+pub struct Show {
+    pub set: settings.State
+    /// Nothing moves by itself: no intro, no finale, no clock.
+    pub still: bool = false
+    now: u64 = 0
+    born: u64 = 0
+    /// When the logo's pieces next lock together, and when they last did.
+    due: u64 = 0
+    hit: u64 = 0
+    burst: u64 = 0
+    /// When the open page was opened.
+    turned: u64 = 0
+    /// When Install was pressed.
+    going: u64 = 0
+    tapped: u64 = 0
+    tap_x: f32 = 0.0
+    tap_y: f32 = 0.0
+    x: f32 = 450.0
+    y: f32 = 320.0
+    turns: f32 = 0.0
+    frames: u64 = 0
+    /// Seconds a frame takes, smoothed.
+    pace: f32 = 0.016
+    /// The user asked for the animation, so it is not stopped for being slow.
+    asked: bool = false
+}
+
+const INTRO: f32 = 2.6
+const LOCK: f32 = 1.75
+/// The finale: the logo fills with light, bursts, and the window closes.
+const FULL: f32 = 1.4
+const FINALE: f32 = 2.3
+
+fn Show.since(s: Show, moment: u64) -> f32 { if s.still || moment == 0 { 99.0 } else { secs(moment, s.now) } }
+fn Show.ready(s: Show) -> bool { s.still || (s.born > 0 && s.since(s.born) >= INTRO) }
+
+fn later(from: u64, seconds: f32) -> u64 { from + (seconds * 1.0e9).to_u64() }
+
+/// A click's light, from wherever the pointer is.
+fn Show.tap(mut s: Show) { s.tapped = s.now; s.tap_x = s.x; s.tap_y = s.y }
+
+pub fn on(mut s: Show, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    // Once Install is pressed the settings are final.
+    if s.going > 0 && !(msg is .Tick) { return move cmds }
+    match move msg {
+        .Page(at) => {
+            if at != s.set.page { s.turned = s.now; s.turns += if at > s.set.page { 1.0 } else { -1.0 } }
+            s.set.open(at)
+            s.tap()
+        }
+        .Flip(opt) => {
+            s.set.opts[opt].value = if s.set.opts[opt].value == "yes" { "no" } else { "yes" }
+            s.tap()
+        }
+        .List(row) => {
+            s.set.editing = s.set.row != row || !s.set.editing
+            s.set.row = row
+        }
+        .Pick { opt, choice } => {
+            s.set.opts[opt].value = s.set.opts[opt].choices[choice].clone()
+            s.set.editing = false
+            s.tap()
+        }
+        .Typed { opt, text } => {
+            let kept = ""
+            for i in 0..text.len() { if settings.typeable(text.byte(i)) && kept.len() < 40 { kept.push(text[i..i + 1]) } }
+            s.set.opts[opt].value = move kept
+        }
+        .Install => {
+            s.set.install = true
+            if s.still { cmds.quit() } else { s.going = s.now; s.due = later(s.now, FULL); s.tap() }
+        }
+        .Leave => cmds.quit()
+        .Tick => {
+            if s.still { return move cmds }
+            let now = std.perf.now_ns()
+            if s.born == 0 { s.born = now; s.due = later(now, LOCK) } else { s.pace += (std.f32.min(secs(s.now, now), 0.2) - s.pace) * 0.1 }
+            s.now = now
+            s.frames += 1
+            // Too slow to be pretty: a machine drawing without a graphics card, on few cores.
+            if !s.asked && s.frames > 15 && s.pace > 0.05 { s.still = true; if s.going > 0 { cmds.quit() }; return move cmds }
+            if s.due > 0 && now >= s.due { s.hit = now; s.due = 0 }
+            if s.going > 0 && s.since(s.going) >= FINALE { cmds.quit() } else { cmds.after(std.time.millis(4), .Tick) }
+        }
+        .Look { x, y } => { s.x = x; s.y = y }
+        .Tap { x, y } => { s.x = x; s.y = y; s.tap() }
+        .Burst => { s.burst = s.now; s.due = later(s.now, 1.3); s.tap() }
+        .Skip => s.born = std.num.min<u64>(s.born, s.now - (INTRO * 1.0e9).to_u64())
+        .Calm => {
+            s.still = !s.still
+            if !s.still {
+                // The intro is not played again.
+                s.now = std.perf.now_ns()
+                s.born = s.now - (INTRO * 2.0e9).to_u64()
+                s.hit = s.now
+                s.asked = true
+                s.frames = 2
+                cmds.send(.Tick)
+            }
+        }
+    }
+    move cmds
+}
+
+// ── drawing ─────────────────────────────────────────────────────────────────
+
+const CONTROL_W: f32 = 240.0
+const SIDE_W: f32 = 212.0
+const EDGE: f32 = 14.0
+const TAB_H: f32 = 38.0
+
+const INK: u32 = 0xf4edfc
+const QUIET: u32 = 0xbcaacf
+const FAINT: u32 = 0x8f7da6
+
+const FLY: motion.Token = motion.Token { enter: motion.Spring { duration: 0.9, bounce: 0.35 }, exit: motion.Spring { duration: 0.95, bounce: 0.42 } }
+const TURN: motion.Token = motion.Token { enter: motion.Spring { duration: 1.6, bounce: 0.25 }, exit: motion.Spring { duration: 1.6, bounce: 0.25 } }
+const TRAVEL: motion.Token = motion.Token { enter: motion.Spring { duration: 0.95, bounce: 0.18 }, exit: motion.Spring { duration: 0.95, bounce: 0.18 } }
+const KNOB: motion.Token = motion.Token { enter: motion.Spring { duration: 0.45, bounce: 0.4 }, exit: motion.Spring { duration: 0.45, bounce: 0.4 } }
+/// The two ends of the tab marker. The one in front leads, so it stretches on its way.
+const HEAD: motion.Token = motion.Token { enter: motion.Spring { duration: 0.6, bounce: 0.1 }, exit: motion.Spring { duration: 0.28, bounce: 0.1 } }
+const TAIL: motion.Token = motion.Token { enter: motion.Spring { duration: 0.28, bounce: 0.1 }, exit: motion.Spring { duration: 0.6, bounce: 0.1 } }
+
+priv fn words(mut v: ui.View<Msg>, size: f32, face: u8, ink: u32) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(rgb(ink, 1.0)) })
+}
+priv fn small(mut v: ui.View<Msg>) -> ui.StyleId { words(mut v, 12.0, ui.FACE_REGULAR, QUIET) }
+
+/// See-through dark glass, so the ribbons glow behind it.
+priv fn glass(mut v: ui.View<Msg>, shown: f32, fill: u32, a: f32, radius: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        glass: .Surface, glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 10.0, glow: 0.02, prism: 0.35, sheen: 0.7, corner: 0.7, wash: 0.01 })
+        border_w: 1.0, border: .Some(rgb(0xb48cff, 0.35)), bg: .Some(rgb(fill, a)), corners: .Squircle, radius, shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.45
+        opacity: ui.clamp01(shown), scale: 0.94 + 0.06 * shown
+    })
+}
+
+/// The point `far` along the edge of a rounded box, clockwise from its top left corner.
+fn rim(w: f32, h: f32, r: f32, far: f32) -> ui.canvas.Pt {
+    let (across, down, quarter) = (w - 2.0 * r, h - 2.0 * r, motion.TAU / 4.0)
+    let round = 2.0 * (across + down) + 4.0 * quarter * r
+    let d = far - std.f32.floor(far / round) * round
+    let sides = [across, down, across, down]
+    let (xs, ys) = ([w - r, w - r, r, r], [r, h - r, h - r, r])
+    for i in 0..4u64 {
+        let a = quarter * (i.to_f32() - 1.0)
+        // The straight side that ends at this corner, then the corner.
+        if d < sides[i] { return ui.canvas.Pt.new(xs[i] + cos(a) * r + (sides[i] - d) * sin(a), ys[i] + sin(a) * r - (sides[i] - d) * cos(a)) }
+        d -= sides[i]
+        if d < quarter * r { return ui.canvas.Pt.new(xs[i] + cos(a + d / r) * r, ys[i] + sin(a + d / r) * r) }
+        d -= quarter * r
+    }
+    ui.canvas.Pt.new(r, 0.0)
+}
+
+/// Two lights racing around that edge.
+priv fn race(mut c: ui.canvas.Ctx, w: f32, h: f32, r: f32, t: f32, lit: f32) {
+    let half = w + h - (4.0 - motion.TAU / 2.0) * r
+    for k in 0..2u64 {
+        let head = t * 190.0 + k.to_f32() * half
+        for i in 0..26u64 {
+            let f = 1.0 - i.to_f32() / 26.0
+            let (a, b) = (rim(w, h, r, head - i.to_f32() * 5.0), rim(w, h, r, head - (i + 1).to_f32() * 5.0))
+            c.line(a, b, ui.canvas.StrokeStyle { width: 5.0 * f, ink: rgb(PINK, 0.22 * f * lit) })
+            c.line(a, b, ui.canvas.StrokeStyle { width: 0.8 + 1.2 * f, ink: rgb(ICE, f * f * lit) })
+        }
+    }
+}
+
+/// The toolkit's own switch, but violet and with a spring in it.
+priv fn toggle(mut v: ui.View<Msg>, key: str, label: str, lit: bool, move msg: Msg) {
+    v.stack(key, ui.Box { h: .Fixed(42.0) }) { mut v =>
+        let action = v.scope_id().child("action")
+        v.button_box("action", label, .Fill, .Fill, v.style(ui.Style {
+            pad: ui.Insets { left: 16.0, top: 12.0, right: 80.0, bottom: 12.0 }, radius: 12.0
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(VIOLET, 0.10)), pressed_bg: .Some(rgb(VIOLET, 0.18)), color: .Some(rgb(INK, 1.0))
+        }), move msg)
+        v.describe_switch(lit)
+        v.row("overlay", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            v.space()
+            let at = v.spring("knob", if lit { 1.0 } else { 0.0 }, KNOB)
+            let full = ui.clamp01(at)
+            v.stack("track", ui.Box { w: .Fixed(46.0), h: .Fixed(26.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(rgb(0x4a3a60, 0.8)), focus_for: action }) }) { mut v =>
+                let light: Vec<ui.engine.TriInst> = []
+                glow(mut light, 23.0, 13.0, 46.0, 32.0, rgb(VIOLET, 0.5 * full), 24)
+                v.tris(light.view_of())
+                v.rect("fill", ui.Box { h: .Fill, style: v.style(ui.Style { corners: .Capsule, opacity: full, gradient: .Some(ui.Gradient { from: rgb(0x7c3aed, 1.0), to: rgb(0xd66bff, 1.0) }) }) })
+                // Widest halfway, as if thrown.
+                let wide = 20.0 + 14.0 * full * (1.0 - full)
+                let left = ui.nonneg_f32(3.0 + 20.0 * at - (wide - 20.0) * 0.5)
+                v.row("rail", ui.Box { h: .Fill, pad: ui.Insets { left: std.f32.min(left, 43.0 - wide + 2.0), top: 3.0, right: 0.0, bottom: 3.0 } }) { mut v =>
+                    v.rect("knob", ui.Box { w: .Fixed(wide), h: .Fill, style: v.style(ui.Style { corners: .Capsule, bg: .Some(rgb(0xffffff, 1.0)), shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.4 }) })
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_setting(s: settings.State, row: u64, at: u64, mut v: ui.View<Msg>) {
+    let o = s.opts[at].clone()
+    let quiet = small(mut v)
+    let box = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 8.0), radius: 8.0, bg: .Some(rgb(NIGHT, 0.7)), color: .Some(rgb(INK, 1.0)), caret_ink: .Some(rgb(PINK, 1.0))
+        border_w: 1.0, border: .Some(rgb(FAINT, 0.45)), hover_border: .Some(rgb(VIOLET, 0.8)), pressed_border: .Some(rgb(VIOLET, 1.0))
+    })
+    let side = ui.Insets { left: 16.0, top: 4.0, right: 16.0, bottom: 4.0 }
+    if o.choices.contains("yes") {
+        toggle(mut v, "switch", o.label, o.value == "yes", .Flip { opt: at })
+    } else {
+        // Beside the control's own text, also while its list is open below it.
+        let beside = ui.Style { pad: ui.Insets.xy(0.0, 8.0), color: .Some(rgb(INK, 1.0)) }
+        v.row("line", ui.Box { gap: 16.0, pad: side }) { mut v =>
+            v.text("label", o.label, v.style(beside))
+            v.space()
+            v.col("control", ui.Box { w: .Fixed(CONTROL_W) }) { mut v =>
+                if o.choices.is_empty() {
+                    // The toolkit shows a field's name while it is empty.
+                    v.field("field", "not set", o.value, ui.FieldSpec { style: box }) { move text => .Typed { opt: at, text: move text } }
+                } else if o.choices.len() == 1 {
+                    v.text("only", o.value, v.style(beside.with_color(rgb(QUIET, 1.0))))
+                } else {
+                    let now: Option<u64> = for i in 0..o.choices.len() { if o.choices[i] == o.value { break Option.Some(i) } } else { Option.None }
+                    ui.kit.select(mut v, "select", o.value, o.choices, now, s.editing && s.row == row, .Dark, .List { row }) { i => .Pick { opt: at, choice: i } }
+                }
+            }
+        }
+    }
+    if !o.help.is_empty() {
+        v.col("help", ui.Box { pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 10.0 } }) { mut v => v.text("text", o.help, quiet) }
+    }
+}
+
+/// Rows arrive one after another when a page opens, sliding in from the side.
+priv fn arrive(s: Show, n: u64) -> f32 { ramp(s.since(s.turned), 0.05 * n.to_f32(), 0.05 * n.to_f32() + 0.35) }
+
+priv fn draw_page(s: Show, mut v: ui.View<Msg>) {
+    let rows = s.set.rows()
+    let line = v.style(ui.Style { bg: .Some(rgb(VIOLET, 0.16)) })
+    v.scroll("page${s.set.page}", ui.Box { h: .Fill }) { mut v =>
+        v.col("card", ui.Box { style: v.style(ui.Style { radius: 14.0, bg: .Some(rgb(0x1c1030, 0.55)), border_w: 1.0, border: .Some(rgb(VIOLET, 0.22)), clip_children: true }) }) { mut v =>
+            for r in 0..rows.len() {
+                if r > 0 { v.rect("line${r}", ui.Box { h: .Fixed(1.0), style: line }) }
+                let u = arrive(s, r)
+                v.col_ix(r, ui.Box { style: v.style(ui.Style { opacity: u }), pad: ui.Insets { left: 34.0 * (1.0 - u), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => draw_setting(s.set, r, rows[r], mut v) }
+            }
+        }
+    }
+}
+
+priv fn draw_review(s: Show, stage: f32, mut v: ui.View<Msg>) {
+    let quiet = small(mut v)
+    let plain = words(mut v, 13.0, ui.FACE_REGULAR, INK)
+    let set = s.set.clone()
+    let changed = [i for i in 0..set.opts.len() if set.opts[i].value != set.opts[i].standard]
+    // The logo comes over from the side and stands here.
+    v.spacer("stage", .Fill, .Fixed(stage))
+    v.text("target", "Ready to install Sleex on ${set.distro}", words(mut v, 15.0, ui.FACE_MEDIUM, INK))
+    v.text("note", "Your current settings are backed up first. The download is a few GB.", quiet)
+    v.scroll("changes", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        v.text("head", if changed.is_empty() { "Everything is at its default." } else { "Changed from the defaults:" }, quiet)
+        for i in changed {
+            v.row_ix(i, ui.Box { gap: 16.0 }) { mut v =>
+                v.text_box("label", set.opts[i].label, .Fixed(CONTROL_W), .Hug, plain)
+                v.text("value", if set.opts[i].value.is_empty() { "(not set)" } else { set.opts[i].value }, quiet)
+            }
+        }
+    }
+    v.text("next", "This window closes and the install continues in the terminal, which asks for your password.", quiet)
+    v.stack("go", ui.Box { h: .Fixed(50.0) }) { mut v =>
+        let hot = v.spring("hot", if v.hovered() == v.scope_id().child("install") { 1.0 } else { 0.0 }, motion.POP)
+        let wide = v.width() - SIDE_W - EDGE * 3.0 - 48.0
+        let t = clock(s)
+        let light: Vec<ui.engine.TriInst> = []
+        glow(mut light, wide * 0.5, 25.0, wide * 0.62, 70.0, rgb(VIOLET, 0.30 + 0.10 * sin(t * 2.4) + 0.35 * hot), 48)
+        v.tris(light.view_of())
+        v.rect("fill", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 14.0, gradient: .Some(ui.Gradient { from: ui.Color.mix_srgb(rgb(0x5b21b6, 1.0), rgb(0x7c3aed, 1.0), ui.clamp01(hot)), to: rgb(0xa83de0, 1.0) }) }) })
+        v.button_box("install", "Install", .Fill, .Fill, v.style(ui.Style {
+            glass: .Surface, glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 8.0, glow: 0.12, prism: 0.8, sheen: 0.9, corner: 0.8, wash: 0.06 })
+            radius: 14.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0xffffff, 0.06)), pressed_bg: .Some(rgb(0xffffff, 0.16))
+            color: .Some(rgb(0xffffff, 1.0)), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), text_align: .Some(.Center), pad: ui.Insets.xy(16.0, 15.0)
+        }), .Install)
+        if !s.still { v.canvas("race", ui.Size { w: wide, h: 50.0 }) { mut c, _ => race(mut c, wide, 50.0, 14.0, t, 0.8 + 0.2 * hot) } }
+    }
+}
+
+priv fn draw_side(s: Show, up: f32, mut v: ui.View<Msg>) {
+    let quiet = small(mut v)
+    let count = s.set.pages.len() + 1
+    v.col("side", ui.Box { w: .Fixed(SIDE_W), h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets.all(EDGE), style: glass(mut v, up, 0x150b24, 0.70, 22.0) }) { mut v =>
+        v.spacer("logo", .Fill, .Fixed(142.0))
+        v.text("title", "Sleex", words(mut v, 21.0, ui.FACE_SEMIBOLD, INK))
+        v.text("distro", "on ${s.set.distro}", quiet)
+        v.spacer("gap", .Fill, .Fixed(8.0))
+        v.stack("tabs", ui.Box { h: .Fixed(TAB_H * count.to_f32()) }) { mut v =>
+            let top = v.spring("top", TAB_H * s.set.page.to_f32(), HEAD)
+            let end = v.spring("end", TAB_H * (s.set.page + 1).to_f32(), TAIL)
+            let tall = std.f32.max(end - top - 4.0, 8.0)
+            v.col("marker", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: ui.nonneg_f32(top), right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.stack("pill", ui.Box { h: .Fixed(tall) }) { mut v =>
+                    let light: Vec<ui.engine.TriInst> = []
+                    glow(mut light, SIDE_W * 0.5 - EDGE, tall * 0.5, 120.0, 40.0, rgb(VIOLET, 0.42), 32)
+                    v.tris(light.view_of())
+                    v.rect("fill", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 12.0, gradient: .Some(ui.Gradient { from: rgb(0x6d28d9, 0.95), to: rgb(0xa83de0, 0.75), rim_alpha: 0.35 }) }) })
+                }
+            }
+            v.col("list", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+                for i in 0..count {
+                    let lit = i == s.set.page
+                    v.button_box("tab${i}", if i < s.set.pages.len() { s.set.pages[i] } else { "Install" }, .Fill, .Fixed(TAB_H - 4.0), v.style(ui.Style {
+                        pad: ui.Insets.xy(14.0, 8.0), radius: 12.0, font: ui.Font.sized(13.5, if lit { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                        bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(PINK, if lit { 0.0 } else { 0.10 })), pressed_bg: .Some(rgb(PINK, 0.18))
+                        color: .Some(rgb(if lit { 0xffffff } else { QUIET }, 1.0)), hover_color: .Some(rgb(0xffffff, 1.0))
+                    }), .Page { at: i })
+                    v.describe(if lit { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                }
+            }
+        }
+        v.spacer("rest", .Fill, .Fill)
+        let quietly = v.style(ui.Style {
+            pad: ui.Insets.xy(0.0, 8.0), radius: 10.0, text_align: .Some(.Center), font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(rgb(INK, 1.0))
+            bg: .Some(rgb(0x2a1a44, 0.8)), hover_bg: .Some(rgb(0x5b2d9e, 0.9)), pressed_bg: .Some(rgb(0x7c3aed, 1.0)), border_w: 1.0, border: .Some(rgb(VIOLET, 0.35))
+        })
+        v.row("foot", ui.Box { gap: 8.0 }) { mut v =>
+            v.button_box("calm", if s.still { "Animate" } else { "Hold still" }, .Fill, .Fixed(32.0), quietly, .Calm)
+            // Some desktops give the window no title bar, so leaving needs a button of its own.
+            v.button_box("leave", "Quit", .Fill, .Fixed(32.0), quietly, .Leave)
+        }
+    }
+}
+
+/// Seconds for whatever never stops. Held still, it stands at a moment that looks good.
+priv fn clock(s: Show) -> f32 { if s.still { 2.0 } else { secs(0, s.now % 3_600_000_000_000) } }
+
+const NAME: [str; 5] = ["S", "l", "e", "e", "x"]
+
+/// The name under the logo, letter by letter: when the window opens, and again when it closes.
+priv fn draw_name(s: Show, y: f32, mut v: ui.View<Msg>) {
+    let t = if s.going > 0 { s.since(s.going) + 1.5 } else { s.since(s.born) }
+    let gone = if s.going > 0 { 0.0 } else { ramp(t, INTRO - 0.1, INTRO + 0.25) }
+    v.col("name", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets { left: 0.0, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.decorative()
+        v.row("word", ui.Box { w: .Hug, h: .Fixed(130.0) }) { mut v =>
+            for i in 0..5u64 {
+                let up = v.spring("letter${i}", if t > 1.85 + 0.07 * i.to_f32() { 1.0 } else { 0.0 }, FLY)
+                let hop = 4.0 + 3.0 * sin(clock(s) * 2.2 - i.to_f32() * 0.7)
+                v.col("at${i}", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: ui.nonneg_f32(50.0 * (1.0 - up) + hop), right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.text("letter", NAME[i], v.style(ui.Style { font: ui.Font.sized(56.0, ui.FACE_SEMIBOLD), color: .Some(rgb(ICE, 1.0)), opacity: ui.clamp01(up) * (1.0 - gone) }))
+                }
+            }
+        }
+        if s.going > 0 { v.text("next", "The install continues in the terminal.", v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR), color: .Some(rgb(QUIET, 1.0)), opacity: ramp(t, 1.7, 2.1) })) }
+    }
+}
+
+pub fn draw(s: Show, mut v: ui.View<Msg>) {
+    let (w, h) = (v.width(), v.height())
+    let ready = s.ready()
+    let going = s.going > 0
+    let open = ready && !going
+    let age = s.since(s.born)
+    let t = clock(s)
+
+    // One logo, three places: the middle of the window, the side panel, and the Install page.
+    let stage: f32 = if s.set.reviewing() && h >= 600.0 { 176.0 } else { 0.0 }
+    let (hx, hy, hs): (f32, f32, f32) = if !open { (w * 0.5, h * 0.40, std.f32.min(w, h) * 0.26) }
+        else if stage > 0.0 { (EDGE * 2.0 + SIDE_W + (w - SIDE_W - EDGE * 3.0) * 0.5, EDGE + 24.0 + 34.0 + stage * 0.5, stage * 0.36) }
+        else { (EDGE + SIDE_W * 0.5, EDGE + 84.0, 47.0) }
+    let (x, y, size) = (v.spring("x", hx, TRAVEL), v.spring("y", hy, TRAVEL), std.f32.max(v.spring("size", hs, TRAVEL), 4.0))
+    let apart: [f32; 4] = [0.0; 4]
+    for k in 0..4u64 {
+        let lag = 0.13 * k.to_f32()
+        let away = !s.still && (s.frames < 2 || age < 0.95 + lag || s.since(s.burst) < 0.5 + 0.5 * lag || (going && s.since(s.going) > FULL))
+        apart[k] = v.spring("piece${k}", if away { 1.0 } else { 0.0 }, FLY)
+    }
+    let turns = s.turns + if going { 2.0 } else { 0.0 }
+    let yaw = v.spring("yaw", (s.x - x) / w * 1.1 + turns * motion.TAU, TURN) + 0.10 * sin(t * 0.8)
+    let pitch = v.spring("pitch", (s.y - y) / h * -0.7, TURN) + 0.07 * cos(t * 0.63)
+    let pose = Pose {
+        w, h, apart, age, t
+        cam: Cam.new(x, y, size * (1.0 + 0.015 * sin(t * 1.7)), yaw, pitch)
+        fill: if going { ui.clamp01((s.since(s.going) - 0.3) / (FULL - 0.3)) } else { -1.0 }
+        since_hit: s.since(s.hit)
+        mx: v.spring("mx", s.x, motion.GLIDE), my: v.spring("my", s.y, motion.GLIDE)
+        tap_x: s.tap_x, tap_y: s.tap_y, since_tap: s.since(s.tapped)
+    }
+    let up = v.spring("up", if open { 1.0 } else { 0.0 }, motion.Token { enter: motion.Spring { duration: 0.7, bounce: 0.2 }, exit: motion.Spring { duration: 0.35, bounce: 0.0 } })
+
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        if !ready { for k in [ui.KeyIn.Escape, ui.KeyIn.Space, ui.KeyIn.Enter] { v.key(k, ui.Mods {}, .Skip) } }
+        v.stack("sky", ui.Box { h: .Fill }) { mut v =>
+            let mesh: Vec<ui.engine.TriInst> = []
+            backdrop(pose, mut mesh)
+            v.tris(mesh.view_of())
+        }
+        if up > 0.01 {
+            v.row("ui", ui.Box { h: .Fill, gap: EDGE, pad: ui.Insets.all(EDGE) }) { mut v =>
+                draw_side(s, up, mut v)
+                v.col("main", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(24.0), style: glass(mut v, up, 0x120920, 0.72, 22.0) }) { mut v =>
+                    let slide = arrive(s, 0)
+                    v.col("head", ui.Box { pad: ui.Insets { left: 40.0 * (1.0 - slide), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        v.text("name", if s.set.reviewing() { "Install" } else { s.set.pages[s.set.page] }, v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD), color: .Some(rgb(INK, 1.0)), opacity: slide }))
+                    }
+                    if s.set.reviewing() { draw_review(s, stage, mut v) } else { draw_page(s, mut v) }
+                }
+            }
+        }
+        v.stack("logo", ui.Box { h: .Fill }) { mut v =>
+            let mesh: Vec<ui.engine.TriInst> = []
+            foreground(pose, mut mesh)
+            v.tris(mesh.view_of())
+            v.canvas("soft", ui.Size { w, h }) { mut c, _ => outline(pose, true, mut c) }
+            v.canvas("line", ui.Size { w, h }) { mut c, _ => outline(pose, false, mut c) }
+        }
+        if !s.still && (going || age < INTRO + 0.3) { draw_name(s, h * 0.72, mut v) }
+        if going { v.rect("night", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(NIGHT, ramp(s.since(s.going), FINALE - 0.45, FINALE - 0.05))) }) }) }
+    }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Move => .Send(.Look { x: ev.x, y: ev.y })
+            .Down { .. } => if !ready { .Send(.Skip) } else if ui.canvas.Pt.dist(ui.canvas.Pt.new(ev.x, ev.y), ui.canvas.Pt.new(x, y)) < size { .Send(.Burst) } else { .Send(.Tap { x: ev.x, y: ev.y }) }
+            _ => .Pass
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let .Some(set) = settings.State.start() else { return 2 }
+        let win = ui.Window.open(900.0, 640.0, "Sleex installer", .Dark, .Standard {})
+        if !win.is_open() { std.sys.Stdio.eprintln("no window: this needs a display and a Vulkan driver"); return 2 }
+        defer win.close()
+        let show = Show { set: move set, still: std.sys.Env.var("SLEEX_STILL") == .Some("1") }
+        let scene = ui.Scene.new<Msg>(900.0, 640.0)
+        if show.still { scene.prefer(.Reduced) }
+        scene.later.push(ui.engine.Later<Msg> { due_ns: 0, msg: .Tick })
+        win.run_with(mut scene, mut show, 1, draw, on)
+        show.set.finish()
+    }
+}

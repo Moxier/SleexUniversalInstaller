@@ -1,0 +1,5 @@
+#!/bin/sh
+# Hyprland copies its paths to the host's services when it starts and clears the host's own when it exits.
+# Ours are exported by dbus-update-activation-environment and removed again by sleex-session.
+case $* in *import-environment* | *unset-environment*) exit 0 ;; esac
+exec /usr/bin/systemctl "$@"

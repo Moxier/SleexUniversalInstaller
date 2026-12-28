@@ -1,0 +1,11 @@
+#!/bin/sh
+# Called by PAM with the typed password on stdin: asks the host's own checker whether it is right.
+# PAM starts this with an empty environment.
+export PATH=/usr/local/bin:/usr/bin XDG_RUNTIME_DIR="/run/user/$(/usr/bin/id -u)"
+for helper in /usr/sbin/unix_chkpwd /sbin/unix_chkpwd /usr/bin/unix_chkpwd /usr/lib/unix_chkpwd; do
+    [ -e "/run/host$helper" ] || continue
+    # PAM sends the bare password, the checker wants it to end in a NUL byte.
+    { cat; printf '\0'; } | host-pipe "$helper" "$PAM_USER" nonull
+    exit
+done
+exit 1

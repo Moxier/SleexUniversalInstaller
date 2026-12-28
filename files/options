@@ -1,0 +1,54 @@
+# Every choice the installer offers: KEY|default|choices (space separated, empty = free text)|label|help
+# The TUI draws this file and target.sh takes its defaults from it. A yes/no choice shows as a checkbox.
+
+[Setup]
+METHOD|box|native box|Install method|native: packages on this Arch system. box: an Arch container that any distro can run.
+KEYBOARD|us||Keyboard layout|XKB layout code such as us, fr, de. Several: us,fr
+SCALE|1|1 1.25 1.5 1.75 2|Display scale|Size of everything on screen. 1 suits most monitors, 1.5 to 2 suits 4K and small laptops.
+NATURAL_SCROLL|yes|yes no|Natural touchpad scrolling|Content follows your fingers.
+TIME|24h|24h 12h|Clock format|Used by the bar, the desktop clock and the calendar.
+LOCK|10|never 5 10 15 30 60|Lock when idle (minutes)|Dims at half this time. On battery it also suspends at three times this time.
+NIGHTLIGHT|yes|yes no|Night light|Warmer colours from 19:00 to 06:30.
+SERVICES|yes|yes no|Enable system services|Native only: Bluetooth, power profiles, and NetworkManager if nothing else manages the network.
+
+[Look]
+WALLPAPER|twentySix.jpg|twentySix.jpg sakura.png skyline.jpg Glooe.png Gloow.png RenderBall.png Robohand.png SleexOne.png SleexTwo.png SleexTwoSE.png SleexThree.png SleexThreeSE.png SleexFour.png SleexFourB.png SleexFourSE.png SleexBlackSE.png|Wallpaper|Sleex takes its colours from the wallpaper.
+MODE|dark|dark light|Theme|
+PALETTE|auto|auto scheme-content scheme-expressive scheme-fidelity scheme-fruit-salad scheme-monochrome scheme-neutral scheme-rainbow scheme-tonal-spot|Colour style|How wallpaper colours become the palette. auto picks one per wallpaper.
+ACCENT|||Fixed accent colour|A hex colour such as #9141AC. Leave empty to follow the wallpaper.
+TRANSPARENCY|no|yes no|Transparent panels|
+BLUR|yes|yes no|Blur behind windows|Turn off on slow graphics.
+ANIMATIONS|yes|yes no|Animations|
+GAPS|small|none small medium large|Gaps between windows|
+ROUNDING|small|none small medium large|Rounded corners|
+
+[Desktop]
+BAR|top|top bottom|Bar position|
+BAR_BACKGROUND|no|yes no|Solid bar background|
+BAR_CLOCK|no|yes no|Clock in the bar|
+BAR_AUTOHIDE|no|yes no|Hide the bar automatically|
+DOCK|yes|yes no|Dock|Shows your file manager, terminal and browser.
+CLOCK|digital|digital analog off|Desktop clock|
+WEATHER|yes|yes no|Weather widget|
+MEDIA|yes|yes no|Media player widget|
+QUOTE|yes|yes no|Quote under the clock|
+
+[Apps]
+TERMINAL|foot|foot kitty alacritty ghostty wezterm|Terminal|Super+Enter
+BROWSER|mine|mine firefox chromium none|Browser|Super+W. mine: the browser you already use.
+FILES_APP|voxel|voxel nautilus dolphin thunar|File manager|Super+E
+EDITOR_APP|kwrite|kwrite code gnome-text-editor|Text editor|Super+X and Super+C
+
+[Parts]
+CLIPBOARD|yes|yes no|Clipboard history|Super+V
+CAPTURE|yes|yes no|Screen recording and editing|Plain screenshots always work. Adds recording, annotation and copying text from the screen.
+CALENDAR|yes|yes no|Calendar sync|Events in the dashboard, with online calendars.
+BLUETOOTH|yes|yes no|Bluetooth tools|
+MISSION|yes|yes no|Mission Center|Task manager, Ctrl+Shift+Esc
+TRANSLATE|yes|yes no|Translator|
+FOLDERS|yes|yes no|Matching folder colours|Papirus folders follow the wallpaper colour.
+BRIGHTNESS|yes|yes no|External monitor brightness|
+FINGERPRINT|yes|yes no|Fingerprint reader|
+FACE|no|yes no|Face unlock|Builds howdy and dlib from source, which takes a long time.
+EFFECTS|no|yes no|Audio effects|EasyEffects equaliser, started at login.
+TOUR|yes|yes no|Welcome tour at first login|

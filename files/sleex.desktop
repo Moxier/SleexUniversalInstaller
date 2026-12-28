@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Sleex
+Comment=AxOS's third desktop environment
+Exec=/usr/local/bin/sleex-session
+Type=Application
+DesktopNames=Sleex

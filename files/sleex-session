@@ -1,0 +1,26 @@
+#!/bin/sh
+# Starts Sleex from its Arch box. Written by the Sleex installer.
+state=${XDG_STATE_HOME:-$HOME/.local/state}/sleex-installer
+mkdir -p "$state"
+exec >"$state/session.log" 2>&1
+
+# Sleex themes GTK through the same settings GNOME, Budgie and Cinnamon use. Swap them for the
+# session so your other desktop looks the way you left it.
+# shortcut: a power cut mid-session skips the swap back, the next Sleex login repairs it
+ui=/org/gnome/desktop/interface/
+if command -v dconf >/dev/null; then
+    [ -e "$state/host.dconf" ] || dconf dump $ui >"$state/host.dconf"
+    [ ! -e "$state/sleex.dconf" ] || dconf load $ui <"$state/sleex.dconf"
+fi
+
+DBX_CONTAINER_MANAGER=podman @DISTROBOX@ enter --no-tty --name sleex -- /usr/local/bin/sleex-box
+# Leftovers such as Sleex's portal would otherwise answer for your next desktop.
+podman stop -t 2 sleex
+
+if command -v dconf >/dev/null; then
+    dconf dump $ui >"$state/sleex.dconf"
+    dconf reset -f $ui
+    dconf load $ui <"$state/host.dconf" && rm "$state/host.dconf"
+fi
+# The next session must not inherit this one's screen.
+! command -v systemctl >/dev/null || systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP XDG_SESSION_TYPE

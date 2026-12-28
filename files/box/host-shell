@@ -1,0 +1,7 @@
+#!/bin/sh
+# The login shell of the host system, for terminals that run inside the box.
+[ $# -eq 0 ] || exec /bin/bash "$@"
+shell=$(getent passwd "$(id -un)" | cut -d: -f7)
+host=$(awk -F: -v u="$(id -un)" '$1 == u { print $7 }' /run/host/etc/passwd)
+[ ! -d /run/host/run/systemd/system ] || exec systemd-run --user --quiet --collect --pty --same-dir -E TERM -E COLORTERM -E WAYLAND_DISPLAY -E DISPLAY -- /bin/sh -c 'exec "$0" -l' "${host:-$shell}"
+exec distrobox-host-exec "${host:-$shell}" -l

@@ -1,0 +1,12 @@
+/// The installer's settings in a window. It edits one file and installs nothing itself.
+Package {
+    name: "sleexgui"
+    version: "0.1.0"
+    entry: "sleexgui.main"
+    deps: [
+        Dep { name: "settings", source: .Path { path: "../settings" } }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+    ]
+}

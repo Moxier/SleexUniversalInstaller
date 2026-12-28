@@ -1,0 +1,10 @@
+#!/bin/sh
+# Entry point of a Sleex session inside the box.
+export SHELL=/usr/local/bin/host-shell
+export XDG_SESSION_TYPE=wayland
+# The screen, power, network and Bluetooth all belong to the host. distrobox hides its system bus so
+# package scripts cannot reach it, so only the session gets it.
+export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/host/run/dbus/system_bus_socket
+export XDG_DATA_DIRS=/usr/local/share:/usr/share:/run/host/usr/local/share:/run/host/usr/share:/run/host/var/lib/flatpak/exports/share
+host-apps
+exec sleex

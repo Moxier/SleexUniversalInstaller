@@ -1,0 +1,121 @@
+/// The settings behind both interfaces. Each is run as `NAME CONF OPTIONS`: it shows every line of
+/// OPTIONS as a setting, with the values CONF already has, and writes the choices back to CONF.
+/// Exit status 0 means install and 3 means the user left. Anything else means it could not run: 1 is
+/// taken, the system's program loader exits with it when a library is too old.
+namespace settings
+
+pub struct Opt {
+    pub page: u64,
+    pub key: str,
+    pub value: str,
+    /// Empty for a setting that is typed.
+    pub choices: Vec<str>,
+    pub label: str,
+    pub help: str,
+    pub standard: str,
+}
+
+pub struct State {
+    pub pages: Vec<str>,
+    pub opts: Vec<Opt>,
+    /// One past the last page is the review page.
+    pub page: u64 = 0,
+    /// The selected setting, counted on the open page.
+    pub row: u64 = 0,
+    /// The selected setting is being typed, or its list of choices is open.
+    pub editing: bool = false,
+    pub install: bool = false,
+    pub distro: str = "",
+}
+
+// ── the two files ───────────────────────────────────────────────────────────
+
+/// Reads `[Page]` headers and `KEY|default|choices|label|help` lines.
+pub fn parse_options(text: str) -> State {
+    let s = State { pages: [], opts: [] }
+    for line in text.lines() {
+        if line.starts_with("[") && line.ends_with("]") {
+            s.pages.push(line[1..line.len() - 1].clone())
+            continue
+        }
+        let part = line.split("|")
+        if line.starts_with("#") || part.len() != 5 || s.pages.is_empty() { continue }
+        let choices: Vec<str> = []
+        for c in part[2].split(" ") { if !c.is_empty() { choices.push(c.clone()) } }
+        s.opts.push(Opt {
+            page: s.pages.len() - 1,
+            key: part[0].clone(),
+            value: part[1].clone(),
+            choices: move choices,
+            label: part[3].clone(),
+            help: part[4].clone(),
+            standard: part[1].clone(),
+        })
+    }
+    move s
+}
+
+/// What may be typed. CONF is read by a shell, so a quote must never get in.
+pub fn typeable(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '#' || c == ',' || c == '-' || c == '_'
+}
+
+pub fn Opt.accepts(o: Opt, value: str) -> bool {
+    if !o.choices.is_empty() { return o.choices.contains(value) }
+    for i in 0..value.len() { if !typeable(value.byte(i)) { return false } }
+    true
+}
+
+/// Takes `KEY='value'` lines. Unknown keys and values an option does not accept are ignored.
+pub fn State.load(mut s: State, conf: str) {
+    for line in conf.lines() {
+        let eq = line.find("='") catch { _ => continue }
+        if !line.ends_with("'") || line.len() < eq + 3 { continue }
+        let key = line[0..eq].clone()
+        let value = line[eq + 2..line.len() - 1].clone()
+        for i in 0..s.opts.len() {
+            if s.opts[i].key == key && s.opts[i].accepts(value) { s.opts[i].value = value.clone() }
+        }
+    }
+}
+
+pub fn State.conf(s: State) -> str {
+    let out = ""
+    for o in s.opts { out.push("${o.key}='${o.value}'\n") }
+    out
+}
+
+/// Indexes of the options on the open page.
+pub fn State.rows(s: State) -> Vec<u64> { [i for i in 0..s.opts.len() if s.opts[i].page == s.page] }
+
+pub fn State.reviewing(s: State) -> bool { s.page == s.pages.len() }
+
+pub fn State.open(mut s: State, page: u64) {
+    s.page = page
+    s.row = 0
+    s.editing = false
+}
+
+// ── start and end ───────────────────────────────────────────────────────────
+
+/// The settings named on the command line, or `.None` after saying what is wrong.
+pub fn State.start() -> Option<State> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 { std.sys.Stdio.eprintln("usage: CONF OPTIONS"); return .None }
+    let text = std.sys.Fs.read_text(args[1]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${args[1]}"); return .None } }
+    let s = parse_options(text)
+    s.distro = std.sys.Env.var("SLEEX_DISTRO") ?? "Linux"
+    // A native install only works on Arch; elsewhere the box is the one choice.
+    if std.sys.Env.var("SLEEX_NATIVE") != .Some("1") {
+        for o in mut s.opts { if o.key == "METHOD" { o.choices = ["box"] } }
+    }
+    s.load(std.sys.Fs.read_text(args[0]) ?? "")
+    .Some(move s)
+}
+
+/// Writes the choices back and returns the exit status.
+pub fn State.finish(s: State) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let conf = std.os.args()[0]
+    try { std.sys.write_text(conf, s.conf())? } catch { _ => { std.sys.Stdio.eprintln("cannot write ${conf}"); return 2 } }
+    if s.install { 0 } else { 3 }
+}

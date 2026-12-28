@@ -1,0 +1,486 @@
+/// The logo is four folded ribbons. Each is a gradient mesh placed in 3D every frame; springs drive
+/// everything you can interrupt, and the clock drives everything that never stops.
+namespace logolab
+
+const W: f32 = 1000.0
+const H: f32 = 720.0
+/// The stage is the window above the buttons.
+const STAGE_H: f32 = 640.0
+const CX: f32 = 500.0
+const CY: f32 = 285.0
+const SIZE: f32 = 195.0
+
+@derive(Copy, Eq) pub enum Msg { Tick, Look { x: f32, y: f32 }, Replay, Burst, Spin, Wave, Fill, Leave }
+
+@derive(Copy)
+pub struct Lab {
+    now: u64 = 0
+    born: u64 = 0
+    /// When the last shockwave started.
+    hit: u64 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    apart: bool = false
+    turns: f32 = 0.0
+    wave: bool = false
+    fill: bool = false
+    filled_at: u64 = 0
+    fps: f32 = 60.0
+    /// Two draws have to pass before springs have somewhere to come from.
+    frames: u64 = 0
+}
+
+const SOFT: motion.Token = motion.Token { enter: motion.Spring { duration: 0.9, bounce: 0.35 }, exit: motion.Spring { duration: 0.95, bounce: 0.42 } }
+const TURN: motion.Token = motion.Token { enter: motion.Spring { duration: 1.6, bounce: 0.25 }, exit: motion.Spring { duration: 1.6, bounce: 0.25 } }
+
+priv fn secs(from: u64, to: u64) -> f32 { if to > from { ((to - from).to_f64() / 1.0e9).to_f32() } else { 0.0 } }
+priv fn ramp(t: f32, a: f32, b: f32) -> f32 { let u = ui.clamp01((t - a) / (b - a)); u * u * (3.0 - 2.0 * u) }
+priv fn sin(x: f32) -> f32 { std.f32.sin(x) }
+priv fn cos(x: f32) -> f32 { std.f32.cos(x) }
+/// A repeatable random number from 0 to 1.
+priv fn rnd(i: u64, salt: f32) -> f32 { let v = sin(i.to_f32() * 12.9898 + salt * 78.233) * 43758.547; v - std.f32.floor(v) }
+
+pub fn on(mut s: Lab, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Tick => {
+            let now = std.perf.now_ns()
+            if s.now == 0 { s.born = now } else { s.fps += (1.0 / std.f32.max(secs(s.now, now), 0.001) - s.fps) * 0.05 }
+            s.now = now
+            s.frames += 1
+            // The pieces lock together about here, so that is when it lands.
+            let age = secs(s.born, now)
+            if s.hit < s.born && age > 1.75 { s.hit = now }
+            cmds.after(std.time.millis(4), .Tick)
+        }
+        .Look { x, y } => { s.x = x; s.y = y }
+        .Replay => { s.born = s.now; s.frames = 0; s.apart = false }
+        .Burst => { s.apart = !s.apart; s.hit = s.now }
+        .Spin => s.turns += 1.0
+        .Wave => s.wave = !s.wave
+        .Fill => { s.fill = !s.fill; s.filled_at = s.now }
+        .Leave => cmds.quit()
+    }
+    move cmds
+}
+
+// ── meshes ──────────────────────────────────────────────────────────────────
+
+priv fn tri(mut out: Vec<ui.engine.TriInst>, a: ui.canvas.Pt, b: ui.canvas.Pt, c: ui.canvas.Pt, ia: ui.Color, ib: ui.Color, ic: ui.Color) {
+    out.push(ui.engine.tri_inst(a.x, a.y, b.x, b.y, c.x, c.y, ia, ib, ic, 1.0, ui.engine.NO_CLIP, 0u32))
+}
+
+/// A round light that fades to nothing at its edge.
+priv fn glow(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, rx: f32, ry: f32, ink: ui.Color, sides: u64) {
+    let clear = ink.with_alpha(0.0)
+    let mid = ink.with_alpha(ink.a * 0.32)
+    let step = motion.TAU / sides.to_f32()
+    let o = ui.canvas.Pt.new(x, y)
+    for i in 0..sides {
+        let a = i.to_f32() * step
+        let b = a + step
+        let (ca, sa, cb, sb) = (cos(a), sin(a), cos(b), sin(b))
+        let (p, q) = (ui.canvas.Pt.new(x + ca * rx * 0.45, y + sa * ry * 0.45), ui.canvas.Pt.new(x + cb * rx * 0.45, y + sb * ry * 0.45))
+        let (r, t) = (ui.canvas.Pt.new(x + ca * rx, y + sa * ry), ui.canvas.Pt.new(x + cb * rx, y + sb * ry))
+        tri(mut out, o, p, q, ink, mid, mid)
+        tri(mut out, p, r, t, mid, clear, clear)
+        tri(mut out, p, t, q, mid, clear, mid)
+    }
+}
+
+/// A line with soft sides, so it needs no smoothing from the renderer.
+priv fn beam(mut out: Vec<ui.engine.TriInst>, a: ui.canvas.Pt, b: ui.canvas.Pt, half: f32, ia: ui.Color, ib: ui.Color) {
+    let d = ui.canvas.Pt.dist(a, b)
+    if d < 0.01 { return }
+    let nx = (a.y - b.y) / d * half
+    let ny = (b.x - a.x) / d * half
+    let (ca, cb) = (ia.with_alpha(0.0), ib.with_alpha(0.0))
+    for side in [1.0f32, -1.0f32] {
+        let (p, q) = (a.translate(nx * side, ny * side), b.translate(nx * side, ny * side))
+        tri(mut out, a, b, q, ia, ib, cb)
+        tri(mut out, a, q, p, ia, cb, ca)
+    }
+}
+
+// ── the camera ──────────────────────────────────────────────────────────────
+
+@derive(Copy)
+struct Cam { cy: f32, sy: f32, cp: f32, sp: f32, zoom: f32 }
+
+priv fn Cam.new(yaw: f32, pitch: f32, zoom: f32) -> Cam { Cam { cy: cos(yaw), sy: sin(yaw), cp: cos(pitch), sp: sin(pitch), zoom } }
+
+/// Turns a point and drops it on the screen; nearer is bigger.
+priv fn Cam.at(c: Cam, x: f32, y: f32, z: f32) -> ui.canvas.Pt {
+    let x1 = x * c.cy + z * c.sy
+    let z1 = z * c.cy - x * c.sy
+    let y1 = y * c.cp - z1 * c.sp
+    let z2 = z1 * c.cp + y * c.sp
+    let k = SIZE * c.zoom * 3.6 / std.f32.max(3.6 + z2, 0.6)
+    ui.canvas.Pt.new(CX + x1 * k, CY + y1 * k)
+}
+
+/// Where one ribbon is: flown out by `apart`, tumbling as it goes.
+@derive(Copy)
+struct Piece { dx: f32, dy: f32, dz: f32, c: f32, s: f32, ox: f32, oy: f32, ct: f32, st: f32 }
+
+const HOME_X: [f32; 4] = [-0.35, -0.12, 0.0, 0.35]
+const HOME_Y: [f32; 4] = [0.35, 0.35, 0.0, -0.4]
+const FLY_X: [f32; 4] = [-1.35, 0.1, 1.15, 0.85]
+const FLY_Y: [f32; 4] = [0.35, 0.45, 0.25, -0.35]
+const FLY_Z: [f32; 4] = [0.9, -0.4, 0.3, 1.0]
+const FLY_R: [f32; 4] = [-2.6, 3.4, -1.5, 2.4]
+
+priv fn Piece.new(k: u64, apart: f32) -> Piece {
+    let a = FLY_R[k] * apart
+    let t = 1.9 * apart
+    Piece { dx: FLY_X[k] * apart, dy: FLY_Y[k] * apart, dz: FLY_Z[k] * apart, c: cos(a), s: sin(a), ox: HOME_X[k], oy: HOME_Y[k], ct: cos(t), st: sin(t) }
+}
+
+priv fn Piece.at(p: Piece, x: f32, y: f32, z: f32) -> (f32, f32, f32) {
+    let u = x - p.ox
+    let w = y - p.oy
+    let u1 = u * p.c - w * p.s
+    let w1 = u * p.s + w * p.c
+    (p.ox + u1 * p.ct + z * p.st + p.dx, p.oy + w1 + p.dy, z * p.ct - u1 * p.st + p.dz)
+}
+
+// ── the scene ───────────────────────────────────────────────────────────────
+
+const VIOLET: u32 = 0x9b4dff
+const PINK: u32 = 0xf0a8ff
+const ICE: u32 = 0xf3deff
+
+/// Which way round each outline runs when its front faces you.
+const WINDS: [bool; 4] = [true, true, true, true]
+const THICK: f32 = 0.13
+
+@derive(Copy)
+struct Pose { cam: Cam, apart: [f32; 4], wave: f32, fill: f32, age: f32, t: f32, since_hit: f32, front: bool }
+
+priv fn lift(p: Pose, x: f32, y: f32) -> f32 { sin(x * 4.0 + y * 2.0 - p.t * 4.0) * 0.17 * p.wave }
+
+/// The two orbits pass behind the logo and in front of it, so they are drawn in halves.
+priv fn orbits(p: Pose, near: bool, mut out: Vec<ui.engine.TriInst>) {
+    let seen = ramp(p.age, 2.0, 3.0)
+    if seen <= 0.0 { return }
+    for ring in 0..2u64 {
+        let tilt: f32 = if ring == 0 { 1.18 } else { -1.3 }
+        let lean: f32 = if ring == 0 { 0.35 } else { -0.5 }
+        let radius: f32 = 1.42 + 0.16 * ring.to_f32()
+        let head = p.t * (if ring == 0 { 1.5 } else { -1.1 })
+        let dir: f32 = if ring == 0 { 1.0 } else { -1.0 }
+        let place = 84u64
+        for i in 0..place {
+            // Counted back from the comet's head, so the tail fades behind it.
+            let back0 = i.to_f32() / place.to_f32()
+            let back1 = (i + 1).to_f32() / place.to_f32()
+            let a0 = head - dir * back0 * motion.TAU
+            let a1 = head - dir * back1 * motion.TAU
+            let (x0, y0, z0) = (cos(a0) * radius, sin(a0) * radius * cos(tilt), sin(a0) * radius * sin(tilt))
+            let (x1, y1, z1) = (cos(a1) * radius, sin(a1) * radius * cos(tilt), sin(a1) * radius * sin(tilt))
+            if (z0 < 0.0) != near { continue }
+            let (cl, sl) = (cos(lean), sin(lean))
+            let a = p.cam.at(x0 * cl - y0 * sl, x0 * sl + y0 * cl, z0)
+            let b = p.cam.at(x1 * cl - y1 * sl, x1 * sl + y1 * cl, z1)
+            let f0 = (1.0 - back0) * (1.0 - back0) * (1.0 - back0)
+            let f1 = (1.0 - back1) * (1.0 - back1) * (1.0 - back1)
+            let ink = ui.Color.from_rgb(if ring == 0 { PINK } else { VIOLET }, 1.0)
+            beam(mut out, a, b, 1.6 + 5.0 * f0, ink.with_alpha(seen * (0.10 + 0.9 * f0)), ink.with_alpha(seen * (0.10 + 0.9 * f1)))
+            if i == 0 {
+                glow(mut out, a.x, a.y, 34.0, 34.0, ink.with_alpha(seen * 0.8), 20)
+                glow(mut out, a.x, a.y, 9.0, 9.0, ui.Color.from_rgb(0xffffff, seen), 14)
+            }
+        }
+    }
+}
+
+priv fn backdrop(p: Pose, mut out: Vec<ui.engine.TriInst>) {
+    // Slow coloured clouds.
+    glow(mut out, 260.0 + 120.0 * sin(p.t * 0.31), 180.0 + 70.0 * cos(p.t * 0.23), 460.0, 340.0, ui.Color.from_rgb(0x5a1a9a, 0.34), 40)
+    glow(mut out, 760.0 + 100.0 * cos(p.t * 0.27), 430.0 + 80.0 * sin(p.t * 0.37), 430.0, 330.0, ui.Color.from_rgb(0x2a2ab8, 0.26), 40)
+    glow(mut out, 540.0 + 180.0 * sin(p.t * 0.19 + 2.0), 80.0, 380.0, 220.0, ui.Color.from_rgb(0xb0307a, 0.17), 40)
+    // The logo's own light, which jumps when the pieces land.
+    let beat = 0.22 + 0.05 * sin(p.t * 2.0) + 0.55 * std.f32.exp(0.0 - p.since_hit * 3.0)
+    glow(mut out, CX, CY, 400.0, 360.0, ui.Color.from_rgb(VIOLET, ui.clamp01(beat) * ramp(p.age, 0.3, 1.6)), 48)
+    // Dust at different depths: near specks move more when you look around.
+    for i in 0..110u64 {
+        let depth = 0.25 + 0.75 * rnd(i, 3.0)
+        let drift = rnd(i, 2.0) * 760.0 - p.t * (6.0 + 16.0 * depth)
+        let y = drift - std.f32.floor(drift / 760.0) * 760.0 - 40.0
+        let x = rnd(i, 1.0) * 1100.0 - 50.0 + p.cam.sy * 130.0 * depth + 14.0 * sin(p.t * 0.6 + i.to_f32())
+        let r = 1.2 + 2.6 * depth
+        let twinkle = 0.45 + 0.4 * sin(p.t * (1.0 + 2.0 * rnd(i, 5.0)) + i.to_f32())
+        glow(mut out, x, y, r, r, ui.Color.from_rgb(ICE, twinkle * depth), 6)
+    }
+}
+
+priv fn sparks(p: Pose, mut out: Vec<ui.engine.TriInst>) {
+    let t = p.since_hit
+    if t > 1.8 { return }
+    // Two rings of light run outwards from the hit.
+    for k in 0..2u64 {
+        let u = ui.clamp01((t - 0.12 * k.to_f32()) / 1.0)
+        if u <= 0.0 || u >= 1.0 { continue }
+        let r = 0.5 + 2.5 * (1.0 - (1.0 - u) * (1.0 - u))
+        let ink = ui.Color.from_rgb(ICE, (1.0 - u) * (1.0 - u) * 0.75)
+        for i in 0..72u64 {
+            let a = i.to_f32() / 72.0 * motion.TAU
+            let b = (i + 1).to_f32() / 72.0 * motion.TAU
+            beam(mut out, p.cam.at(cos(a) * r, sin(a) * r, 0.0), p.cam.at(cos(b) * r, sin(b) * r, 0.0), 3.0 + 14.0 * (1.0 - u), ink, ink)
+        }
+    }
+    for i in 0..120u64 {
+        let life = 0.7 + 1.0 * rnd(i, 7.0)
+        if t >= life { continue }
+        let a = rnd(i, 8.0) * motion.TAU
+        let speed = 1.0 + 3.0 * rnd(i, 9.0)
+        // Thrown out hard, slowed by air, then pulled down.
+        let far = 0.55 + speed * (1.0 - std.f32.exp(0.0 - 2.4 * t)) * 0.65
+        let tail = far - 0.05 - 0.22 * std.f32.exp(0.0 - 3.0 * t)
+        let z = (rnd(i, 10.0) - 0.5) * 2.0 * far
+        let drop = 0.55 * t * t
+        let fade = 1.0 - t / life
+        let ink = ui.Color.from_rgb(if i % 3 == 0 { ICE } else if i % 3 == 1 { PINK } else { VIOLET }, fade)
+        let head = p.cam.at(cos(a) * far, sin(a) * far + drop, z)
+        beam(mut out, head, p.cam.at(cos(a) * tail, sin(a) * tail + drop, z), 2.6, ink, ink.with_alpha(0.0))
+        glow(mut out, head.x, head.y, 4.5, 4.5, ink, 6)
+    }
+}
+
+/// Twice the area a ribbon's outline covers on screen; the sign says which way round it runs.
+priv fn area(k: u64, first: u64, pts: Vec<ui.canvas.Pt>) -> f32 {
+    let sum: f32 = 0.0
+    for i in OUT_AT[k]..OUT_AT[k + 1] - 1 {
+        let (a, b) = (pts[OUT[i] - first], pts[OUT[i + 1] - first])
+        sum += a.x * b.y - b.x * a.y
+    }
+    sum
+}
+
+/// A triangle that is dark above the fill line and lit below it, cut exactly along the line.
+/// `d` is how far each corner is below the line.
+priv fn poured(mut out: Vec<ui.engine.TriInst>, mut shore: Vec<ui.engine.TriInst>, p: [ui.canvas.Pt; 3], ink: [ui.Color; 3], d: [f32; 3], dark: ui.Color) {
+    let wet: u64 = 0
+    for i in 0..3u64 { if d[i] > 0.0 { wet += 1 } }
+    if wet == 3 { tri(mut out, p[0], p[1], p[2], ink[0], ink[1], ink[2]); return }
+    tri(mut out, p[0], p[1], p[2], dark, dark, dark)
+    if wet == 0 { return }
+    // The corner alone on its side of the line.
+    let lone = wet == 1
+    let i = for n in 0..3u64 { if (d[n] > 0.0) == lone { break n } } else { 0 }
+    let (j, k) = ((i + 1) % 3, (i + 2) % 3)
+    let (u, w) = (d[i] / (d[i] - d[j]), d[i] / (d[i] - d[k]))
+    let q = p[i].translate((p[j].x - p[i].x) * u, (p[j].y - p[i].y) * u)
+    let r = p[i].translate((p[k].x - p[i].x) * w, (p[k].y - p[i].y) * w)
+    let (iq, ir) = (ui.Color.mix_srgb(ink[i], ink[j], u), ui.Color.mix_srgb(ink[i], ink[k], w))
+    if lone { tri(mut out, p[i], q, r, ink[i], iq, ir) } else {
+        tri(mut out, q, p[j], p[k], iq, ink[j], ink[k])
+        tri(mut out, q, p[k], r, iq, ink[k], ir)
+    }
+    let light = ui.Color.from_rgb(ICE, 0.9)
+    beam(mut shore, q, r, 4.0, light, light)
+}
+
+priv fn logo(p: Pose, mut out: Vec<ui.engine.TriInst>) {
+    let solid = ramp(p.age, 0.75, 1.35)
+    if solid <= 0.0 { return }
+    let shade = ui.Color.from_rgb(0x2a0a4a, 1.0)
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let dark = ui.Color.from_rgb(0x21142e, solid)
+    // A bright band crosses every few seconds, and the whole logo flashes on each hit.
+    let band = (p.t * 0.32 - std.f32.floor(p.t * 0.32)) * 6.0 - 2.2
+    let flash = 0.6 * std.f32.exp(0.0 - p.since_hit * 5.0)
+    let level = 1.0 - 2.05 * p.fill
+    let near: Vec<ui.canvas.Pt> = []
+    let far: Vec<ui.canvas.Pt> = []
+    let inks: Vec<ui.Color> = []
+    let deep: Vec<f32> = []
+    // The bright fill line waits until its whole ribbon is down.
+    let shore: Vec<ui.engine.TriInst> = []
+    for n in 0..4u64 {
+        // Seen from behind, the back ribbon is the nearest one.
+        let k = if p.front { n } else { 3 - n }
+        let piece = Piece.new(k, p.apart[k])
+        let first = TRI[TRI_AT[k]]
+        let last = if k == 3 { VX.len() } else { TRI[TRI_AT[k + 1]] }
+        near.clear()
+        far.clear()
+        inks.clear()
+        deep.clear()
+        for i in first..last {
+            let (x, y) = (VX[i], VY[i])
+            let up = lift(p, x, y)
+            let (ax, ay, az) = piece.at(x, y, up - THICK * 0.5)
+            let (bx, by, bz) = piece.at(x, y, up + THICK * 0.5)
+            near.push(p.cam.at(ax, ay, az))
+            far.push(p.cam.at(bx, by, bz))
+            let d = x + y * 0.55 - band
+            let shine = std.f32.exp(0.0 - d * d * 16.0) * 0.75 + flash
+            let c = ui.Color.mix_srgb(ui.Color.from_rgb(VC[i], 1.0), white, ui.clamp01(shine + ui.nonneg_f32(0.0 - up) * 2.2))
+            inks.push(ui.Color.mix_srgb(c, shade, ui.clamp01(up * 2.2)).with_alpha(solid))
+            deep.push(if p.fill < 0.0 { 1.0 } else { y - level - 0.05 * sin(x * 7.0 + p.t * 5.0) })
+        }
+        // A tumbling ribbon can show its back whatever the camera does.
+        let turn = area(k, first, near)
+        let flipped = (turn > 0.0) != WINDS[k]
+        if flipped {
+            let swap = move near
+            near = move far
+            far = move swap
+            for c in mut inks { c = ui.Color.mix_srgb(c, shade.with_alpha(solid), 0.45) }
+        }
+        let way: f32 = if turn > 0.0 { 1.0 } else { -1.0 }
+        for i in OUT_AT[k]..OUT_AT[k + 1] - 1 {
+            let (g, h) = (OUT[i] - first, OUT[i + 1] - first)
+            let (a, b, c, d) = (near[g], near[h], far[g], far[h])
+            let (ex, ey) = (b.x - a.x, b.y - a.y)
+            // Only walls on the side the ribbon leans towards can be seen.
+            if ((c.x - a.x) * ey - (c.y - a.y) * ex) * way <= 0.0 { continue }
+            let len = std.f32.max(std.f32.sqrt(ex * ex + ey * ey), 0.01)
+            let lit = 0.12 + 0.28 * ui.clamp01(0.5 - way * (ey * -0.6 - ex * -0.8) / len * 0.5)
+            let (ia, ib) = (ui.Color.mix_srgb(shade.with_alpha(solid), if deep[g] > 0.0 { inks[g] } else { dark }, lit + 0.12), ui.Color.mix_srgb(shade.with_alpha(solid), if deep[h] > 0.0 { inks[h] } else { dark }, lit + 0.12))
+            let (ja, jb) = (ui.Color.mix_srgb(shade.with_alpha(solid), ia, 0.5), ui.Color.mix_srgb(shade.with_alpha(solid), ib, 0.5))
+            tri(mut out, a, b, d, ia, ib, jb)
+            tri(mut out, a, d, c, ia, jb, ja)
+        }
+        for f in (TRI_AT[k] / 3)..(TRI_AT[k + 1] / 3) {
+            let (a, b, c) = (TRI[f * 3] - first, TRI[f * 3 + 1] - first, TRI[f * 3 + 2] - first)
+            poured(mut out, mut shore, [near[a], near[b], near[c]], [inks[a], inks[b], inks[c]], [deep[a], deep[b], deep[c]], dark)
+        }
+        for x in shore { out.push(x) }
+        shore.clear()
+        // One faded pixel around the face smooths its edge.
+        for i in OUT_AT[k]..OUT_AT[k + 1] - 1 {
+            let (g, h) = (OUT[i] - first, OUT[i + 1] - first)
+            beam(mut out, near[g], near[h], 1.3, if deep[g] > 0.0 { inks[g] } else { dark }, if deep[h] > 0.0 { inks[h] } else { dark })
+        }
+    }
+}
+
+/// The outline draws itself first, then carries pulses of light for as long as the logo is up.
+priv fn outline(p: Pose, soft: bool, mut c: ui.canvas.Ctx) {
+    let z = if p.front { 0.0 - THICK * 0.5 } else { THICK * 0.5 }
+    let ink = ui.Color.from_rgb(if soft { VIOLET } else { ICE }, 1.0)
+    for k in 0..4u64 {
+        // Lines lie on top of every ribbon, so once solid only the front one may keep its light.
+        let hidden = if p.age > 1.35 && p.apart[k] < 0.05 && k != 2 { 0.0 } else { 1.0 }
+        let piece = Piece.new(k, p.apart[k])
+        let (from, to) = (OUT_AT[k], OUT_AT[k + 1])
+        let drawn = ramp(p.age, 0.1 + 0.12 * k.to_f32(), 1.0 + 0.12 * k.to_f32()) * (to - from).to_f32()
+        for i in from..to - 1 {
+            let at = (i - from).to_f32()
+            let shown = ui.clamp01(drawn - at)
+            if shown <= 0.0 { break }
+            let run = at / (to - from).to_f32() - p.t * 0.35 + k.to_f32() * 0.25
+            let ph = run - std.f32.floor(run)
+            let pulse = ph * ph * ph * ph * ph * ph
+            let start = 1.0 - ramp(p.age, 1.3, 2.1)
+            let a = (start + (1.0 - start) * pulse * hidden) * (if soft { 0.30 } else { 0.95 })
+            if a < 0.01 { continue }
+            let (ax, ay, az) = piece.at(VX[OUT[i]], VY[OUT[i]], z + lift(p, VX[OUT[i]], VY[OUT[i]]))
+            let (bx, by, bz) = piece.at(VX[OUT[i + 1]], VY[OUT[i + 1]], z + lift(p, VX[OUT[i + 1]], VY[OUT[i + 1]]))
+            c.line(p.cam.at(ax, ay, az), p.cam.at(bx, by, bz), ui.canvas.StrokeStyle { width: if soft { 11.0 } else { 2.2 }, ink: ink.with_alpha(a), s1: shown, caps: ui.CAP_ROUND })
+        }
+    }
+}
+
+const NAME: [str; 5] = ["S", "l", "e", "e", "x"]
+
+priv fn chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, msg: Msg) {
+    let rim = ui.GlassRim { width: 1.0, glow_spread: 8.0, glow: 0.10, prism: 0.8, sheen: 0.9, corner: 0.7, wash: 0.05 }
+    let lit = v.spring("lit-${key}", if on { 1.0 } else { 0.0 }, motion.POP)
+    let base = ui.Color.mix_srgb(ui.Color.from_rgb(0x2a2036, 0.75), ui.Color.from_rgb(0x8a3df0, 0.95), ui.clamp01(lit))
+    let st = v.style(ui.Style {
+        glass: .Pill, glass_rim: .Some(rim), corners: .Capsule, scale: 1.0 + 0.06 * lit
+        bg: .Some(base), hover_bg: .Some(ui.Color.from_rgb(0x6a35b0, 0.9)), pressed_bg: .Some(ui.Color.from_rgb(0xb070ff, 1.0))
+        color: .Some(ui.Color.from_rgb(ICE, 1.0)), font: ui.Font.sized(13.5, ui.FACE_MEDIUM), pad: ui.Insets.xy(16.0, 9.0), text_align: .Some(.Center)
+    })
+    v.button_box(key, label, .Fixed(104.0), .Fixed(38.0), st, msg)
+}
+
+pub fn draw(s: Lab, mut v: ui.View<Msg>) {
+    let age = secs(s.born, s.now)
+    let t = secs(0, s.now % 3_600_000_000_000)
+    let apart: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for k in 0..4u64 {
+        let away = s.apart || s.frames < 2 || age < 0.95 + 0.13 * k.to_f32()
+        apart[k] = v.spring("piece${k}", if away { 1.0 } else { 0.0 }, SOFT)
+    }
+    let yaw = v.spring("yaw", s.x * 0.75 + s.turns * motion.TAU, TURN) + 0.10 * sin(t * 0.8)
+    let pitch = v.spring("pitch", s.y * -0.55, TURN) + 0.07 * cos(t * 0.63)
+    let wave = v.spring("wave", if s.wave { 1.0 } else { 0.0 }, motion.CAMERA)
+    // The fill stands in for an install's progress: it runs up, waits, and starts again.
+    let cycle = secs(s.filled_at, s.now) / 6.0
+    let done = ui.clamp01((cycle - std.f32.floor(cycle)) * 1.25)
+    let cam = Cam.new(yaw, pitch, 1.0 + 0.015 * sin(t * 1.7))
+    let since_hit: f32 = if s.hit < s.born || s.hit == 0 { 99.0 } else { secs(s.hit, s.now) }
+    let pose = Pose { cam, apart, wave, fill: if s.fill { done } else { -1.0 }, age, t, since_hit, front: cam.cy * cam.cp > 0.0 }
+
+    let mesh: Vec<ui.engine.TriInst> = []
+    backdrop(pose, mut mesh)
+    orbits(pose, false, mut mesh)
+    logo(pose, mut mesh)
+    orbits(pose, true, mut mesh)
+    sparks(pose, mut mesh)
+
+    v.col("root", ui.Box { h: .Fill, align: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0712, 1.0)) }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Leave)
+        v.key(.Space, ui.Mods {}, .Burst)
+        v.stack("stage", ui.Box { w: .Fixed(W), h: .Fixed(STAGE_H) }) { mut v =>
+            v.tris(mesh.view_of())
+            v.canvas("soft", ui.Size { w: W, h: STAGE_H }) { mut c, _ => outline(pose, true, mut c) }
+            v.canvas("line", ui.Size { w: W, h: STAGE_H }) { mut c, _ => outline(pose, false, mut c) }
+            v.row("name", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: 540.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                for i in 0..5u64 {
+                    let here = age > 1.85 + 0.07 * i.to_f32()
+                    let up = v.spring("letter${i}", if here { 1.0 } else { 0.0 }, SOFT)
+                    let word = v.style(ui.Style { font: ui.Font.sized(58.0, ui.FACE_SEMIBOLD), color: .Some(ui.Color.from_rgb(ICE, 1.0)), opacity: ui.clamp01(up) })
+                    let hop = 4.0 + 3.0 * sin(t * 2.2 - i.to_f32() * 0.7)
+                    v.col("at${i}", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: std.f32.max(60.0 * (1.0 - up) + hop, 0.0), right: 0.0, bottom: 0.0 } }) { mut v => v.text("letter", NAME[i], word) }
+                }
+            }
+        }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Move => .Send(.Look { x: (ev.x - CX) / CX, y: (ev.y - CY) / CY })
+                .Down { .. } => .Send(.Burst)
+                _ => .Pass
+            }
+        }
+        v.row("bar", ui.Box { w: .Hug, h: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            chip(mut v, "replay", "Replay", false, .Replay)
+            chip(mut v, "burst", if s.apart { "Assemble" } else { "Explode" }, s.apart, .Burst)
+            chip(mut v, "spin", "Spin", false, .Spin)
+            chip(mut v, "wave", "Wave", s.wave, .Wave)
+            chip(mut v, "fill", if s.fill { "${(done * 100.0).to_u64()}%" } else { "Progress" }, s.fill, .Fill)
+            chip(mut v, "leave", "Quit", false, .Leave)
+            v.text("fps", "${s.fps.to_u64()} fps", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO), color: .Some(ui.Color.from_rgb(0x9a86b0, 1.0)) }))
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let win = ui.Window.open(W, H, "Sleex logo lab", .Dark, .Standard {})
+        if !win.is_open() { std.sys.Stdio.eprintln("no window: this needs a display and a Vulkan driver"); return 2 }
+        defer win.close()
+        let scene = ui.Scene.new<Msg>(W, H)
+        scene.later.push(ui.engine.Later<Msg> { due_ns: 0, msg: .Tick })
+        let lab = Lab {}
+        win.run_with(mut scene, mut lab, 1, draw, on)
+        0
+    }
+}
+
+test "ribbons come home exactly and the front faces you" {
+    let (x, y, z) = Piece.new(1, 0.0).at(0.3, -0.4, 0.05)
+    assert std.f32.abs(x - 0.3) < 0.0001 && std.f32.abs(y + 0.4) < 0.0001 && std.f32.abs(z - 0.05) < 0.0001
+    let c = Cam.new(0.0, 0.0, 1.0).at(0.0, 0.0, 0.0)
+    assert c.x == CX && c.y == CY
+}
+
+test "each ribbon owns one run of points" {
+    for k in 0..4u64 {
+        let last = if k == 3 { VX.len() } else { TRI[TRI_AT[k + 1]] }
+        for i in TRI_AT[k]..TRI_AT[k + 1] { assert TRI[i] >= TRI[TRI_AT[k]] && TRI[i] < last }
+    }
+}

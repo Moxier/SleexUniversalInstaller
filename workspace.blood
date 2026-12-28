@@ -1,0 +1,2 @@
+/// Two interfaces over the same settings: `tui` for terminals, `gui` for windows.
+Workspace { members: ["settings", "tui", "gui"], toolchain: "0.0.25" }

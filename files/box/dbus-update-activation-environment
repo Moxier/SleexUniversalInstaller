@@ -1,0 +1,4 @@
+#!/bin/sh
+# Sleex exports its whole environment to systemd and D-Bus. From the box that would hand your system
+# paths and themes that only exist in here, so pass on just what names the screen.
+exec /usr/bin/dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE HYPRLAND_INSTANCE_SIGNATURE

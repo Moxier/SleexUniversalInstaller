@@ -1,0 +1,13 @@
+#!/bin/sh
+# Lists the host's apps in Sleex's launcher. Runs at every login, so new host apps show up.
+out=/usr/local/share/applications
+sudo mkdir -p $out
+sudo chown "$(id -u)" $out
+rm -f $out/*.desktop
+for f in /run/host/usr/share/applications/*.desktop /run/host/usr/local/share/applications/*.desktop \
+    /run/host/var/lib/flatpak/exports/share/applications/*.desktop "$HOME"/.local/share/flatpak/exports/share/applications/*.desktop; do
+    name=$(basename "$f")
+    # An app installed in the box wins over the host's copy.
+    [ -r "$f" ] && [ ! -e "/usr/share/applications/$name" ] || continue
+    sed -e 's|^Exec=|Exec=host-run |' -e '/^TryExec=/d' -e '/^DBusActivatable=/d' "$f" >"$out/$name"
+done

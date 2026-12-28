@@ -1,0 +1,23 @@
+namespace settings
+
+priv fn sample() -> State {
+    let s = parse_options("# note\n[Look]\nMODE|dark|dark light|Theme|Pick one.\nBLUR|yes|yes no|Blur|\nACCENT|||Accent colour|Hex.\n[Apps]\nTERMINAL|foot|foot kitty|Terminal|\n")
+    s.distro = "Testux"
+    move s
+}
+
+test "options become pages of settings" {
+    let s = sample()
+    assert s.pages.len() == 2 && s.opts.len() == 4
+    assert s.opts[3].page == 1 && s.opts[3].value == "foot"
+    assert s.opts[2].choices.is_empty()
+}
+
+test "saved choices load back and bad ones are ignored" {
+    let s = sample()
+    s.load("MODE='light'\nBLUR='maybe'\nACCENT='#9141AC'\nTERMINAL='x'; rm -rf ~; '\nNOPE='1'\nBROKEN='\n")
+    assert s.conf() == "MODE='light'\nBLUR='yes'\nACCENT='#9141AC'\nTERMINAL='foot'\n"
+    let again = sample()
+    again.load(s.conf())
+    assert again.conf() == s.conf()
+}

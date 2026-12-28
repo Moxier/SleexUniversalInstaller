@@ -67,3 +67,7 @@ If an install was cut off by a crash or power cut and will not resume, run the f
 | `gui/` | The window, built as `bin/sleex-gui`; it uses your system's graphics libraries. `scene.blood` is the animation, `mesh.blood` the logo as triangles |
 
 `./build.sh` runs the tests and rebuilds both. It needs `blood` 0.0.25, clang and podman; everything the window needs to compile stays in a container.
+
+## Licence
+
+[GPL-3.0](LICENSE), like Sleex, whose logo the window uses. The programs in `bin/` contain parts of Blood and wgpu-native; their notices are in [licenses/](licenses).

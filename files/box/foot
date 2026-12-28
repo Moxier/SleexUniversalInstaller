@@ -1,0 +1,3 @@
+#!/bin/sh
+# Terminals opened from the box land in your real system's shell. Said here because foot.ini is shared with that system.
+exec /usr/bin/foot --override=shell=/usr/local/bin/host-shell "$@"

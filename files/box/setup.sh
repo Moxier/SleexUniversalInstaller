@@ -2,7 +2,7 @@
 # Connects the Arch box to the host: apps, shell, password checks, fonts. Runs as the user, inside the box.
 set -eu
 cd "$(dirname "$0")"
-sudo install -Dm755 -t /usr/local/bin sleex-box host-run host-pipe host-shell host-auth host-apps dbus-update-activation-environment systemctl pkexec
+sudo install -Dm755 -t /usr/local/bin sleex-box host-run host-pipe host-shell host-auth host-apps foot kitty dbus-update-activation-environment systemctl pkexec
 
 # The box has no copy of your password, so the lock screen and admin prompts ask the host.
 pam=usr/share/sleex/modules/lockscreen/pam/password.conf helper=usr/lib/polkit-1/polkit-agent-helper-1

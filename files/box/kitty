@@ -1,0 +1,4 @@
+#!/bin/sh
+# Same as foot beside this. kitty's subcommands (+kitten, @ ...) take no such option.
+case ${1:-} in +* | @*) exec /usr/bin/kitty "$@" ;; esac
+exec /usr/bin/kitty --override=shell=/usr/local/bin/host-shell "$@"

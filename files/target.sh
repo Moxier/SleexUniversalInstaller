@@ -218,10 +218,11 @@ printf 'hl.monitor({ output = "", mode = "preferred", position = "auto", scale =
 
 # Sleex's launcher copies these only when they are missing, and never the lock listener unit.
 for d in foot kitty; do [ -e "$CFG/$d" ] || cp -r "/etc/skel/.config/$d" "$CFG/$d"; done
+# Undo what earlier versions of this installer wrote: a path only the box has, in settings your real system reads too.
+sed -i 's|^\(shell[= ]\)/usr/local/bin/host-shell$|\1fish|' "$CFG/foot/foot.ini" "$CFG/kitty/kitty.conf" 2>/dev/null || true
 if [ "$METHOD" = box ]; then
-    # Terminals opened from the box should land in your real system's shell.
-    sed -i 's|^shell=fish$|shell=/usr/local/bin/host-shell|' "$CFG/foot/foot.ini" 2>/dev/null || true
-    sed -i 's|^shell fish$|shell /usr/local/bin/host-shell|' "$CFG/kitty/kitty.conf" 2>/dev/null || true
+    # Sleex's settings ask for fish. Without it on your real system, its terminals would not open there.
+    [ -x /run/host/usr/bin/fish ] || sed -i '/^shell[= ]fish$/d' "$CFG/foot/foot.ini" "$CFG/kitty/kitty.conf" 2>/dev/null || true
 else
     install -Dm644 /etc/skel/.config/systemd/user/sleex-lock-listener.service "$CFG/systemd/user/sleex-lock-listener.service"
 fi
